@@ -1,0 +1,94 @@
+# Kubernetes manifests for the stateless tiers. Redis is expected to be a managed
+# service (ElastiCache / Memorystore) with AOF enabled.
+apiVersion: v1
+kind: Namespace
+metadata: { name: isra }
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: { name: isra-config, namespace: isra }
+data:
+  ISRA_ENV: prod
+  ISRA_LLM_PROVIDER: claude
+  ISRA_CLAUDE_EFFORT: medium
+  ISRA_QUEUE_BACKEND: redis
+  ISRA_JOB_STORE_BACKEND: redis
+  ISRA_EVENTS_BACKEND: redis
+  ISRA_CACHE_BACKEND: redis
+  ISRA_JOB_CONCURRENCY: "3"
+  # Real deployments should point at a licensed data feed or the user's own exports.
+  ISRA_DATA_SOURCES: fixtures
+---
+# Secrets (ISRA_REDIS_URL, ANTHROPIC_API_KEY, ISRA_API_KEYS) live in `isra-secrets`,
+# ideally synced from a secrets manager via External Secrets Operator.
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: isra-api, namespace: isra }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: isra-api } }
+  template:
+    metadata:
+      labels: { app: isra-api }
+      annotations: { prometheus.io/scrape: "true", prometheus.io/port: "8000" }
+    spec:
+      securityContext: { runAsNonRoot: true, runAsUser: 10001 }
+      containers:
+        - name: api
+          image: ghcr.io/saketodin/india-stock-research-agent:latest
+          ports: [{ containerPort: 8000 }]
+          envFrom: [{ configMapRef: { name: isra-config } }, { secretRef: { name: isra-secrets } }]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true }
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { cpu: "1", memory: 512Mi }
+          readinessProbe: { httpGet: { path: /readyz, port: 8000 }, periodSeconds: 5 }
+          livenessProbe: { httpGet: { path: /healthz, port: 8000 }, periodSeconds: 10 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: isra-worker, namespace: isra }
+spec:
+  replicas: 2
+  selector: { matchLabels: { app: isra-worker } }
+  template:
+    metadata: { labels: { app: isra-worker } }
+    spec:
+      terminationGracePeriodSeconds: 120
+      securityContext: { runAsNonRoot: true, runAsUser: 10001 }
+      containers:
+        - name: worker
+          image: ghcr.io/saketodin/india-stock-research-agent:latest
+          command: ["python", "-m", "app.worker"]
+          envFrom: [{ configMapRef: { name: isra-config } }, { secretRef: { name: isra-secrets } }]
+          securityContext: { allowPrivilegeEscalation: false, readOnlyRootFilesystem: true }
+          resources:
+            requests: { cpu: 250m, memory: 256Mi }
+            limits: { cpu: "1", memory: 512Mi }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: isra-api, namespace: isra }
+spec:
+  selector: { app: isra-api }
+  ports: [{ port: 80, targetPort: 8000 }]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata: { name: isra-api, namespace: isra }
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: isra-api }
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+    - type: Resource
+      resource: { name: cpu, target: { type: Utilization, averageUtilization: 65 } }
+---
+# Workers mostly wait on the LLM, so CPU is a poor signal; scale them on queue depth
+# (e.g. KEDA redis-lists scaler on isra:jobs:queue) in production.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: { name: isra-api, namespace: isra }
+spec:
+  minAvailable: 1
+  selector: { matchLabels: { app: isra-api } }

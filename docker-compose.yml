@@ -1,0 +1,48 @@
+# Local stack: API + workers + Redis (queue, job store, events, tool cache) + Prometheus.
+#   docker compose up --build
+# Defaults to SAMPLE fixtures and the offline demo LLM; set ISRA_LLM_PROVIDER=claude
+# and credentials in .env for real model runs.
+x-app-env: &app-env
+  ISRA_ENV: prod
+  ISRA_QUEUE_BACKEND: redis
+  ISRA_JOB_STORE_BACKEND: redis
+  ISRA_EVENTS_BACKEND: redis
+  ISRA_CACHE_BACKEND: redis
+  ISRA_REDIS_URL: redis://redis:6379/0
+  ISRA_LLM_PROVIDER: ${ISRA_LLM_PROVIDER:-demo}
+  ISRA_CLAUDE_EFFORT: ${ISRA_CLAUDE_EFFORT:-medium}
+  ISRA_DATA_SOURCES: ${ISRA_DATA_SOURCES:-fixtures}
+  ISRA_API_KEYS: ${ISRA_API_KEYS:-dev-key}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+
+services:
+  api:
+    build: .
+    image: ghcr.io/saketodin/india-stock-research-agent:local
+    environment: *app-env
+    ports: ["8000:8000"]
+    depends_on:
+      redis: { condition: service_healthy }
+
+  worker:
+    image: ghcr.io/saketodin/india-stock-research-agent:local
+    command: ["python", "-m", "app.worker"]
+    environment: *app-env
+    depends_on:
+      api: { condition: service_started }
+    deploy:
+      replicas: 2
+
+  redis:
+    image: redis:7.4-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+  prometheus:
+    image: prom/prometheus:v3.0.1
+    volumes: ["./deploy/prometheus.yml:/etc/prometheus/prometheus.yml:ro"]
+    ports: ["9090:9090"]
