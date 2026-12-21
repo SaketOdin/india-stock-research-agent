@@ -207,7 +207,7 @@ All settings are environment variables prefixed `ISRA_` (see `app/config.py` and
 Python 3.12 · FastAPI · Anthropic Claude API (`claude-opus-5-5`) · pydantic · httpx ·
 Redis · Prometheus · structlog · MCP · Docker · Kubernetes · GitHub Actions.
 
-Designed and directed by Saket Gupta; code largely written with Claude (AI pair-programmer). Design decisions are documented in `docs/`.
+Design decisions are documented in `docs/`.
 
 ## Run in a dev container
 
